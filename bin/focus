@@ -1,0 +1,198 @@
+#!/usr/bin/env bash
+# focus.sh - Enable Do Not Disturb and keep the system awake (caffeine) on GNOME
+# for a set number of minutes, then restore the previous state.
+#
+# Keep-awake strategy:
+#   1. Use the Caffeine extension (caffeine@patapon.info, eonpatapon). It is
+#      switched on via its `cli-toggle` setting and given a countdown via
+#      `countdown-timer`, so the timer is shown in the top bar. The script then
+#      checks that the extension really registered a session inhibitor.
+#   2. Otherwise (or if that check fails) fall back to gnome-session-inhibit.
+#      The reason for the fallback is printed.
+#
+# Usage:
+#   ./focus.sh            # 50 minutes (default)
+#   ./focus.sh 90         # 90 minutes
+#   ./focus.sh -t 25      # 25 minutes
+#   ./focus.sh -h         # help
+
+set -euo pipefail
+
+DEFAULT_MINUTES=50
+MINUTES="$DEFAULT_MINUTES"
+
+EXT_UUID="caffeine@patapon.info"
+EXT_SCHEMA="org.gnome.shell.extensions.caffeine"
+EXT_TOGGLE_KEY="cli-toggle"        # live on/off switch (user-enabled is only read at startup)
+EXT_TIMER_KEY="countdown-timer"    # seconds; 0 = infinite
+EXT_APP_ID="caffeine-gnome-extension"
+DND_SCHEMA="org.gnome.desktop.notifications"
+DND_KEY="show-banners"
+
+usage() {
+    cat <<EOF
+Usage: ${0##*/} [-t MINUTES | MINUTES]
+
+Enables GNOME Do Not Disturb and keeps the system awake for MINUTES
+(default: ${DEFAULT_MINUTES}), using the Caffeine extension (with its top-bar
+countdown) when available and gnome-session-inhibit otherwise. Everything is
+restored when the timer ends or when you press Ctrl+C.
+EOF
+}
+
+# --- Parse arguments ---------------------------------------------------------
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        -h|--help) usage; exit 0 ;;
+        -t|--time)
+            [[ $# -ge 2 ]] || { echo "Error: $1 needs a value" >&2; exit 1; }
+            MINUTES="$2"; shift 2 ;;
+        *) MINUTES="$1"; shift ;;
+    esac
+done
+
+if ! [[ "$MINUTES" =~ ^[0-9]+$ ]] || (( MINUTES < 1 )); then
+    echo "Error: minutes must be a positive integer (got '$MINUTES')" >&2
+    exit 1
+fi
+
+# --- Dependency checks -------------------------------------------------------
+for cmd in gsettings gnome-session-inhibit; do
+    command -v "$cmd" >/dev/null 2>&1 || {
+        echo "Error: '$cmd' not found. Is this a GNOME system?" >&2
+        exit 1
+    }
+done
+
+# --- State to restore --------------------------------------------------------
+DND_PREVIOUS="$(gsettings get "$DND_SCHEMA" "$DND_KEY")"
+EXT_SCHEMA_DIR=""        # set when the extension schema is not installed system-wide
+EXT_ACTIVE=""            # non-empty once the extension has been switched on by us
+EXT_PREV_TOGGLE=""
+EXT_PREV_TIMER=""
+FALLBACK_REASON=""
+SLEEP_PID=""
+
+ext_gsettings() {
+    if [[ -n "$EXT_SCHEMA_DIR" ]]; then
+        gsettings --schemadir "$EXT_SCHEMA_DIR" "$@"
+    else
+        gsettings "$@"
+    fi
+}
+
+restore_extension() {
+    [[ -n "$EXT_ACTIVE" ]] || return 0
+    EXT_ACTIVE=""
+    # Timer first, then toggle: switching off also cancels the countdown label.
+    ext_gsettings set "$EXT_SCHEMA" "$EXT_TIMER_KEY" "$EXT_PREV_TIMER" 2>/dev/null || true
+    ext_gsettings set "$EXT_SCHEMA" "$EXT_TOGGLE_KEY" "$EXT_PREV_TOGGLE" 2>/dev/null || true
+}
+
+cleanup() {
+    trap - EXIT INT TERM
+    if [[ -n "$SLEEP_PID" ]]; then kill "$SLEEP_PID" 2>/dev/null || true; fi
+    restore_extension
+    gsettings set "$DND_SCHEMA" "$DND_KEY" "$DND_PREVIOUS" 2>/dev/null || true
+    echo "Restored: Do Not Disturb (show-banners=$DND_PREVIOUS) and keep-awake."
+}
+trap cleanup EXIT
+trap 'exit 130' INT TERM
+
+# --- Caffeine extension ------------------------------------------------------
+# True if the session manager currently holds an inhibitor made by the extension.
+extension_inhibitor_active() {
+    local out p id
+    out="$(gdbus call --session --dest org.gnome.SessionManager \
+            --object-path /org/gnome/SessionManager \
+            --method org.gnome.SessionManager.GetInhibitors 2>/dev/null || true)"
+    for p in $(grep -o '/org/gnome/SessionManager/Inhibitor[0-9]*' <<<"$out" || true); do
+        id="$(gdbus call --session --dest org.gnome.SessionManager \
+                --object-path "$p" \
+                --method org.gnome.SessionManager.Inhibitor.GetAppId 2>/dev/null || true)"
+        if grep -q "$EXT_APP_ID" <<<"$id"; then return 0; fi
+    done
+    # Fallback if gdbus is missing or the call format differs
+    gnome-session-inhibit --list 2>/dev/null | grep -qi caffeine
+}
+
+# Returns 0 only if the extension is on AND an inhibitor is really active.
+# On failure, sets FALLBACK_REASON.
+enable_extension() {
+    local enabled dir keys i
+
+    if ! command -v gnome-extensions >/dev/null 2>&1; then
+        FALLBACK_REASON="gnome-extensions command not found"; return 1
+    fi
+    enabled="$(gnome-extensions list --enabled 2>/dev/null || true)"
+    if ! grep -qx "$EXT_UUID" <<<"$enabled"; then
+        FALLBACK_REASON="$EXT_UUID is not enabled (try: gnome-extensions enable $EXT_UUID)"
+        return 1
+    fi
+
+    # Locate the extension's settings schema
+    if ! gsettings list-schemas 2>/dev/null | grep -qx "$EXT_SCHEMA"; then
+        for dir in "$HOME/.local/share/gnome-shell/extensions/$EXT_UUID/schemas" \
+                   "/usr/local/share/gnome-shell/extensions/$EXT_UUID/schemas" \
+                   "/usr/share/gnome-shell/extensions/$EXT_UUID/schemas"; do
+            if [[ -d "$dir" ]]; then EXT_SCHEMA_DIR="$dir"; break; fi
+        done
+        if [[ -z "$EXT_SCHEMA_DIR" ]]; then
+            FALLBACK_REASON="settings schema $EXT_SCHEMA not found"; return 1
+        fi
+    fi
+
+    keys="$(ext_gsettings list-keys "$EXT_SCHEMA" 2>/dev/null || true)"
+    for k in "$EXT_TOGGLE_KEY" "$EXT_TIMER_KEY"; do
+        if ! grep -qx "$k" <<<"$keys"; then
+            FALLBACK_REASON="this Caffeine version has no '$k' key (update the extension)"
+            return 1
+        fi
+    done
+
+    EXT_PREV_TOGGLE="$(ext_gsettings get "$EXT_SCHEMA" "$EXT_TOGGLE_KEY")"
+    EXT_PREV_TIMER="$(ext_gsettings get "$EXT_SCHEMA" "$EXT_TIMER_KEY")"
+    EXT_ACTIVE=1
+
+    # Switch Caffeine on, wait for the inhibitor to show up
+    ext_gsettings set "$EXT_SCHEMA" "$EXT_TOGGLE_KEY" true || {
+        FALLBACK_REASON="could not write $EXT_TOGGLE_KEY"; restore_extension; return 1
+    }
+    for i in 1 2 3 4 5 6; do
+        sleep 0.5
+        if extension_inhibitor_active; then
+            # Start the extension's own countdown (shown in the top bar)
+            ext_gsettings set "$EXT_SCHEMA" "$EXT_TIMER_KEY" "$((MINUTES * 60))"
+            return 0
+        fi
+    done
+
+    FALLBACK_REASON="extension did not register a session inhibitor after being switched on"
+    restore_extension
+    return 1
+}
+
+# --- Go ----------------------------------------------------------------------
+TOTAL_SECONDS=$((MINUTES * 60))
+END_TIME="$(date -d "+${MINUTES} minutes" +%H:%M)"
+
+gsettings set "$DND_SCHEMA" "$DND_KEY" false
+
+if enable_extension; then
+    echo "Do Not Disturb ON, Caffeine extension ON for ${MINUTES} min (until ${END_TIME})."
+    echo "Countdown is shown in the top bar. Press Ctrl+C to stop early."
+    sleep "$TOTAL_SECONDS" &
+    SLEEP_PID=$!
+    wait "$SLEEP_PID" || true
+    SLEEP_PID=""
+else
+    echo "Caffeine extension not used: ${FALLBACK_REASON}"
+    echo "Using gnome-session-inhibit. Do Not Disturb ON for ${MINUTES} min (until ${END_TIME})."
+    echo "Press Ctrl+C to stop early."
+    gnome-session-inhibit \
+        --inhibit idle:suspend \
+        --reason "focus.sh: caffeine for ${MINUTES} min" \
+        sleep "$TOTAL_SECONDS"
+fi
+
+notify-send "Focus mode off" --hint=string:sound-name:message-new-instant

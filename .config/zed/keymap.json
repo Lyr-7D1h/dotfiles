@@ -109,5 +109,33 @@
     "unbind": {
       "g t": "vim::GoToTab"
     }
+  },
+  {
+    "context": "Pane",
+    "bindings": {
+      "ctrl-w ctrl-o": [
+        "pane::CloseOtherItems",
+        {
+          "close_pinned": false
+        }
+      ]
+    }
+  },
+  {
+    "context": "Pane",
+    "unbind": {
+      "ctrl-alt-t": [
+        "pane::CloseOtherItems",
+        {
+          "close_pinned": false
+        }
+      ]
+    }
+  },
+  {
+    "context": "(VimControl && !menu) || (!Editor && !Terminal)",
+    "unbind": {
+      "ctrl-w ctrl-o": "workspace::CloseInactiveTabsAndPanes"
+    }
   }
 ]
