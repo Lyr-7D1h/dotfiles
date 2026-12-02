@@ -234,7 +234,6 @@ zle -N insert_ai_commit_message
 bindkey '^_' insert_ai_commit_message
 
 # https://github.com/junegunn/fzf/blob/master/shell/key-bindings.zsh
-# ctrl + p - fzf for file path
 __fzfcmd() {
   [ -n "$TMUX_PANE" ] && { [ "${FZF_TMUX:-0}" != 0 ] || [ -n "$FZF_TMUX_OPTS" ]; } &&
     echo "fzf-tmux ${FZF_TMUX_OPTS:--d${FZF_TMUX_HEIGHT:-40%}} -- " || echo "fzf"
@@ -259,6 +258,7 @@ fzf_get_file_path() {
   return $ret
 }
 zle -N fzf_get_file_path
+# ctrl + p - fzf for file path
 bindkey '^P' fzf_get_file_path
 
 # ctrl + o - cd into the selected directory
