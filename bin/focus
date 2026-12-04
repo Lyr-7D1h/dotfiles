@@ -195,4 +195,5 @@ else
         sleep "$TOTAL_SECONDS"
 fi
 
-notify-send "Focus mode off" --hint=string:sound-name:message-new-instant
+gsettings set "$DND_SCHEMA" "$DND_KEY" true
+notify-send "Focus mode off" "Time for a break! Good job! :)" --hint=string:sound-name:message-new-instant --expire-time=1000
