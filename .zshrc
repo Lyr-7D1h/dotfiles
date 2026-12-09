@@ -62,6 +62,9 @@ ZSH_AUTOSUGGEST_USE_ASYNC=true
 
 CASE_SENSITIVE="true"
 
+# Remove word (ctrl+w) until default chars or /
+WORDCHARS=${WORDCHARS/\/}
+
 # History options
 HISTSIZE="100000"
 SAVEHIST="100000"
