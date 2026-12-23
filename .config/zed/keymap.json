@@ -77,7 +77,8 @@
     "context": "Terminal",
     "bindings": {
       "ctrl-t": ["terminal::SendKeystroke", "ctrl-t"],
-      "ctrl-s": ["terminal::SendKeystroke", "ctrl-s"]
+      "ctrl-s": ["terminal::SendKeystroke", "ctrl-s"],
+      "ctrl-w": ["terminal::SendKeystroke", "ctrl-w"]
     }
   },
   {
