@@ -28,6 +28,10 @@ EXT_TIMER_KEY="countdown-timer"    # seconds; 0 = infinite
 EXT_APP_ID="caffeine-gnome-extension"
 DND_SCHEMA="org.gnome.desktop.notifications"
 DND_KEY="show-banners"
+SYSMON_UUID="system-monitor@gnome-shell-extensions.gcampax.github.com"  # gnome-shell-extensions System Monitor
+APPIND_UUID="appindicatorsupport@rgcjonas.gmail.com"                    # AppIndicator & KStatusNotifierItem
+# Extensions hidden while focusing (each restored afterward if it was enabled).
+HIDE_EXT_UUIDS=( "$SYSMON_UUID" "$APPIND_UUID" )
 
 usage() {
     cat <<EOF
@@ -72,6 +76,7 @@ EXT_PREV_TOGGLE=""
 EXT_PREV_TIMER=""
 FALLBACK_REASON=""
 SLEEP_PID=""
+HIDE_EXT_PREV=""   # space-separated uuids of distraction extensions we disabled (restored on exit)
 
 ext_gsettings() {
     if [[ -n "$EXT_SCHEMA_DIR" ]]; then
@@ -89,10 +94,32 @@ restore_extension() {
     ext_gsettings set "$EXT_SCHEMA" "$EXT_TOGGLE_KEY" "$EXT_PREV_TOGGLE" 2>/dev/null || true
 }
 
+hide_distractions() {
+    local uuid enabled
+    command -v gnome-extensions >/dev/null 2>&1 || return 0
+    enabled="$(gnome-extensions list --enabled 2>/dev/null || true)"
+    for uuid in "${HIDE_EXT_UUIDS[@]}"; do
+        # Only touch the extension if it was enabled, so we can restore it later.
+        if grep -qx "$uuid" <<<"$enabled"; then
+            HIDE_EXT_PREV+=" $uuid"
+            gnome-extensions disable "$uuid" >/dev/null 2>&1 || true
+        fi
+    done
+}
+
+restore_distractions() {
+    local uuid
+    for uuid in $HIDE_EXT_PREV; do
+        gnome-extensions enable "$uuid" >/dev/null 2>&1 || true
+    done
+    HIDE_EXT_PREV=""
+}
+
 cleanup() {
     trap - EXIT INT TERM
     if [[ -n "$SLEEP_PID" ]]; then kill "$SLEEP_PID" 2>/dev/null || true; fi
     restore_extension
+    restore_distractions
     gsettings set "$DND_SCHEMA" "$DND_KEY" "$DND_PREVIOUS" 2>/dev/null || true
     echo "Restored: Do Not Disturb (show-banners=$DND_PREVIOUS) and keep-awake."
 }
@@ -177,6 +204,10 @@ TOTAL_SECONDS=$((MINUTES * 60))
 END_TIME="$(date -d "+${MINUTES} minutes" +%H:%M)"
 
 gsettings set "$DND_SCHEMA" "$DND_KEY" false
+
+# Hide distraction extensions (System Monitor, AppIndicator) during focus,
+# remembering which were enabled so they can be put back on exit.
+hide_distractions
 
 if enable_extension; then
     echo "Do Not Disturb ON, Caffeine extension ON for ${MINUTES} min (until ${END_TIME})."
